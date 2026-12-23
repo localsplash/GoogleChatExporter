@@ -1,0 +1,14 @@
+# Secrets
+.env
+.env.*
+!.env.example
+config.json
+client_secret*.json
+
+# Exported chats
+exports/
+*_to_*.json
+
+node_modules/
+*.log
+.DS_Store

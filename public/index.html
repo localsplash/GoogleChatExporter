@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Google Chat Export</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><h1>Chat Export</h1><span id="email" class="dim"></span><button id="logout" hidden>Sign out</button></header>
+<section id="start" hidden>
+  <div id="startError" class="error" role="alert" hidden></div>
+  <div id="needConfig" hidden>
+    <h2>Add your Google client first</h2>
+    <p>Put your client ID and secret in <code>.env</code>, then restart the app.</p>
+    <p>In Google Cloud, add this address to the client's authorized redirect URIs:<br><code id="redirect"></code></p>
+  </div>
+  <div id="needLogin" hidden>
+    <h2>Read and export your Google Chat messages</h2>
+    <p>Sign in with the account whose spaces you want to read. Access is read-only. Messages pass through this app to your browser and are never stored on the server.</p>
+    <p><a class="btn primary" href="/login">Sign in with Google</a></p>
+  </div>
+</section>
+<div id="app" hidden>
+  <aside>
+    <div class="find">
+      <input id="spaceSearch" type="search" placeholder="Find a space or person" aria-label="Find a space or person">
+      <select id="kind" aria-label="Type of conversation">
+        <option value="">All conversations</option><option value="SPACE">Spaces</option>
+        <option value="GROUP_CHAT">Group chats</option><option value="DIRECT_MESSAGE">Direct messages</option>
+      </select>
+      <div class="row"><span id="picked" class="dim">None selected</span><button class="link" id="all">Select shown</button><button class="link" id="none">Clear</button></div>
+    </div>
+    <div id="spaces"></div>
+  </aside>
+  <main>
+    <div class="bar">
+      <label class="f">From<input type="date" id="from"></label>
+      <label class="f">To (included)<input type="date" id="to"></label>
+      <label class="f">Quick range<select id="preset"><option value="">Custom</option><option value="0">Today</option><option value="6">Last 7 days</option><option value="29">Last 30 days</option><option value="89">Last 90 days</option></select></label>
+      <label class="check"><input type="checkbox" id="deleted">Include deleted</label>
+      <button class="primary" id="get" disabled>Get messages</button>
+      <button id="stop" hidden>Stop</button>
+    </div>
+    <div class="bar" id="tools" hidden>
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+        <input id="textSearch" type="search" placeholder="Search these messages" aria-label="Search these messages">
+        <span id="hits" aria-hidden="true"></span>
+      </label>
+      <button id="vPretty" aria-pressed="true">Readable</button><button id="vRaw" aria-pressed="false">Raw JSON</button>
+      <label class="check"><input type="checkbox" id="threads" checked>Group by thread</label>
+      <button id="copy">Copy raw JSON</button><button id="download">Download JSON</button>
+    </div>
+    <div id="out"><div class="wrap">
+      <div id="errors"></div><p id="status" class="dim" role="status">Pick one or more conversations and a date range.</p>
+      <div id="pretty"></div><button id="more" hidden>Show more</button><pre id="raw" hidden></pre>
+    </div></div>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

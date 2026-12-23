@@ -1,0 +1,15 @@
+{
+  "name": "google-chat-export",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Read, search and export your own Google Chat messages for any date range.",
+  "license": "MIT",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
