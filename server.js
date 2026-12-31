@@ -150,6 +150,20 @@ const api = {
     if (q.get('pageToken')) params.pageToken = q.get('pageToken');
     return chat(s, `${spaceParam(q)}/messages`, params);
   },
+  // One whole thread, whatever its dates.
+  '/api/thread': (s, q) => {
+    const thread = q.get('thread') || '';
+    if (!/^spaces\/[\w-]+\/threads\/[\w-]+$/.test(thread)) throw new HttpError(400, 'Invalid thread');
+    const params = {
+      pageSize: 1000,
+      orderBy: 'createTime ASC',
+      markupSyntax: 'MARKUP_SYNTAX_CHAT',
+      filter: `thread.name = ${thread}`,
+    };
+    if (q.get('deleted') === '1') params.showDeleted = 'true';
+    if (q.get('pageToken')) params.pageToken = q.get('pageToken');
+    return chat(s, `${thread.split('/threads/')[0]}/messages`, params);
+  },
 };
 
 const MAX_FILTER = 1000; // Google's limit

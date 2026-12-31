@@ -202,7 +202,7 @@ function addMatches(messages) {
     if (day !== found.day) { found.day = day; $('pretty').append(el('h3', 'day', day)); }
     const n = resultNode(m, false, day, found.terms);
     n.querySelector('.when').before(el('span', 'when', `in ${entry.displayName}`));
-    $('pretty').append(n);
+    $('pretty').append(withThread([m], [n], found.terms));
   }
 }
 
@@ -284,7 +284,84 @@ async function openLink() {
   else if ($('from').value && $('to').value) setAddress(true); // spell out what a partial link left unsaid
 }
 
+/* ---------- whole threads ---------- */
+// Shows a result with a button that swaps it for the whole thread it belongs to.
+function withThread(messages, nodes, terms) {
+  const box = el('div', 'result', ...nodes), thread = messages[0].thread?.name;
+  if (!thread) return box;
+  const matches = new Set(messages.map(m => m.name));
+  const button = el('button', 'link expand', 'Show full thread'), info = el('span', 'extra');
+  const head = el('div', 'threadbar', button, info), list = el('div', 'thread');
+  info.setAttribute('role', 'status');
+  button.setAttribute('aria-expanded', 'false');
+  list.hidden = true;
+  box.append(head, list);
+  let loaded = false;
+  const toggle = open => {
+    nodes.forEach(n => { n.hidden = open; });
+    list.hidden = !open;
+    info.hidden = !open;
+    button.textContent = open ? 'Hide full thread' : 'Show full thread';
+    button.setAttribute('aria-expanded', open);
+    (open ? list.querySelector('.match') : box)?.scrollIntoView({ block: 'nearest' });
+  };
+  button.onclick = async () => {
+    if (loaded) return toggle(list.hidden);
+    button.disabled = true;
+    info.className = 'extra';
+    info.textContent = 'Loading the thread…';
+    try {
+      const all = await fetchThread(thread, n => { info.textContent = `Loading the thread, ${n.toLocaleString()} messages so far…`; });
+      if (!all.length) throw new Error('Google returned no messages for it.');
+      let day = '';
+      list.replaceChildren(...all.flatMap((m, i) => {
+        const d = dayOf(m.createTime), n = resultNode(m, i > 0, d, terms);
+        if (matches.has(m.name)) n.classList.add('match');
+        const heading = d === day ? [] : [el('h4', 'day', d)];
+        day = d;
+        return [...heading, n];
+      }));
+      const space = spaces.find(s => s.name === thread.split('/threads/')[0]);
+      info.textContent = (space ? `in ${label(space)} · ` : '') + (all.length === 1 ? 'the only message in its thread' : `${all.length.toLocaleString()} messages, oldest first`);
+      loaded = true;
+      toggle(true);
+    } catch (e) {
+      info.className = 'extra bad';
+      info.textContent = `Could not load the thread: ${e.message}`;
+    }
+    button.disabled = false;
+  };
+  return box;
+}
+async function fetchThread(thread, progress) {
+  const all = [], deleted = $('deleted').checked ? 1 : 0;
+  let pageToken = '';
+  do {
+    const r = await get('/api/thread', { thread, deleted, ...(pageToken && { pageToken }) });
+    all.push(...(r.messages || []));
+    pageToken = r.nextPageToken;
+    if (pageToken) progress(all.length);
+  } while (pageToken);
+  all.forEach(learnFrom);
+  return all;
+}
+
 /* ---------- readable view ---------- */
+// Google's API gives an address for a conversation, but not for a message. This follows the shape
+// Chat's own message links are known to have, which Google doesn't document: <conversation>/<thread ID>/<message ID>.
+function chatUrl(m) {
+  const [, space, id] = m.name.match(/^spaces\/([^/]+)\/messages\/(.+)$/) || [];
+  if (!space) return '';
+  const s = spaces.find(x => x.name === `spaces/${space}`);
+  let base = `https://chat.google.com/${s?.spaceType === 'DIRECT_MESSAGE' ? 'dm' : 'room'}/${space}`;
+  if (URL.canParse(s?.spaceUri)) {
+    const u = new URL(s.spaceUri);
+    if (u.origin === 'https://chat.google.com' && u.pathname.endsWith(`/${space}`)) base = u.origin + u.pathname;
+  }
+  const [first, second] = id.split('.'); // message IDs look like <thread ID>.<message ID>
+  const thread = m.thread?.name?.split('/threads/')[1] || first;
+  return `${base}/${encodeURIComponent(thread)}/${encodeURIComponent(second || first)}?cls=10`;
+}
 const who = u => names.get(u?.name) || u?.displayName || (u?.type === 'BOT' ? 'App' : u?.name ? `Unknown (${u.name.replace('users/', '')})` : 'Unknown');
 function link(url, text) {
   const a = el('a', '', text);
@@ -339,8 +416,14 @@ function messageNode(m, reply, day) {
   if (!reply && m.threadReply) when += ' · reply';
   if (m.lastUpdateTime && !m.deleteTime) when += ' · edited';
   const n = el('div', 'msg' + (reply ? ' reply' : ''), el('span', 'who', who(m.sender)), el('span', 'when', when));
-  const body = bodyOf(m);
-  if (m.deleteTime || m.deletionMetadata) n.append(el('div', 'extra', 'Message deleted'));
+  const body = bodyOf(m), gone = m.deleteTime || m.deletionMetadata, url = !gone && chatUrl(m);
+  if (url) {
+    const a = link(url, 'Open in Chat ↗');
+    a.className = 'open';
+    a.title = 'Open this message in Google Chat';
+    n.append(a);
+  }
+  if (gone) n.append(el('div', 'extra', 'Message deleted'));
   else if (body) n.append(el('div', 'text', ...format(body)));
   for (const a of m.attachment || []) n.append(el('div', 'extra file', `Attachment: ${a.contentName || a.contentType || 'file'}`));
   if (m.attachedGifs?.length) n.append(el('div', 'extra', 'GIF'));
@@ -397,7 +480,10 @@ function buildQueue() {
     for (const g of groups) {
       const d = dayOf(g[0].createTime);
       if (d !== day) { day = d; queue.push(() => el('h3', 'day', d)); }
-      g.forEach((m, i) => queue.push(() => resultNode(m, i > 0, d, q && [q])));
+      const node = (m, i) => resultNode(m, i > 0, d, q && [q]);
+      // Offer the whole thread when a filter or the dates may have left some of it out.
+      if (q || g[0].threadReply) queue.push(() => withThread(g, g.map(node), q && [q]));
+      else g.forEach((m, i) => queue.push(() => node(m, i)));
     }
   }
   return { hits, q };

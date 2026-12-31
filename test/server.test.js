@@ -144,6 +144,21 @@ test('search: Google filters, and only matches are returned', async () => {
   }
 });
 
+test('thread: asks Google for one whole thread', async () => {
+  const app = await start();
+  const url = '/api/thread?thread=spaces/A/threads/T-1';
+  assert.equal((await app.call(url)).status, 401);
+  await app.signIn();
+  assert.equal((await app.call(`${url}&pageToken=p&deleted=1`)).status, 200);
+  assert.equal(lastMessages.get('filter'), 'thread.name = spaces/A/threads/T-1');
+  assert.equal(lastMessages.get('markupSyntax'), 'MARKUP_SYNTAX_CHAT');
+  assert.equal(lastMessages.get('pageToken'), 'p');
+  assert.equal(lastMessages.get('showDeleted'), 'true');
+  for (const bad of ['', 'spaces/A', 'spaces/A/threads/', 'spaces/A/threads/T%20AND%20x', '../A/threads/T']) {
+    assert.equal((await app.call(`/api/thread?thread=${bad}`)).status, 400, bad);
+  }
+});
+
 test('hosted: uses the domain for the redirect, and secure cookies and headers', async () => {
   const app = await start({ BASE_URL: 'https://chat.example.com', ALLOWED_DOMAINS: 'example.com' });
   const login = await app.call('/login');
