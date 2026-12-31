@@ -88,7 +88,9 @@ not in a public issue.
 - **Open in Chat** next to a message opens it in Google Chat, in the Google account your browser uses
   by default. Google's API has no link for a message, so the app builds one in the
   format Chat's own links use. Google doesn't document that format, so it could change.
-- **Copy link** copies a link to the selected conversations, dates and search. See [Links](#links).
+- The conversations and dates of your last search are remembered in your browser, and are selected
+  again next time you open the app.
+- The link icon next to **Search** copies a link to the selected conversations, dates and search. See [Links](#links).
 - Dates use your browser's time zone. The end date is included.
 - Attachments are listed by name. The files themselves are not downloaded.
 
@@ -108,7 +110,9 @@ A link holds the criteria after the `#`, so you can also write or edit one by ha
 | `deleted` | `1` to include deleted messages with **Get messages** |
 
 Changing the part after the `#` in an open page changes the search there. Whatever the link leaves
-out stays as it is, so `#q=invoice` searches the same conversations and dates for another word.
+out stays as it is, so `#q=invoice` searches the same conversations and dates for another word. In a
+new tab, that means the ones from your last search in that browser, whether you started it yourself
+or from a link.
 **Get messages** never starts by itself, because it can load a lot.
 
 A link contains search words and conversation IDs, but no messages. Whoever opens it signs in and
