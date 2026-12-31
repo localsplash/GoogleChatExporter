@@ -8,7 +8,7 @@ const el = (tag, cls, ...kids) => {
 const TYPES = { SPACE: 'Space', GROUP_CHAT: 'Group chat', DIRECT_MESSAGE: 'Direct message' };
 const names = new Map(); // users/ID -> display name
 const picked = new Set();
-let me, spaces = [], result = null, controller = null, queue = [], view = 'pretty';
+let me, spaces = [], result = null, controller = null, queue = [];
 let found = null; // the current search: { q, terms, spaces, count, next }
 let running = null, fetched = ''; // the latest search or fetch, and the scope last fetched
 
@@ -77,9 +77,8 @@ function begin(search, fromLink) {
   if (!$('from').value || !$('to').value) return showError('Choose both a start and an end date.');
   const from = midnight($('from').value), to = midnight($('to').value, 1);
   if (from >= to) return showError('The start date is after the end date.');
-  $('tools').hidden = true; $('more').hidden = true;
-  $('narrow').hidden = $('byThread').hidden = !!search;
-  $('pretty').replaceChildren(); $('raw').textContent = '';
+  $('tools').hidden = $('download').hidden = $('more').hidden = true;
+  $('pretty').replaceChildren();
   queue = []; found = null;
   $(search ? 'textSearch' : 'query').value = ''; // only one of the two applies to what is shown
   if (!fromLink) setAddress();
@@ -145,7 +144,7 @@ async function fetchAll() {
   }
   const stopped = signal.aborted;
   busy(false);
-  $('tools').hidden = false;
+  $('tools').hidden = $('download').hidden = false;
   result.note = stopped ? 'Stopped before everything was fetched.' : result.complete ? undefined : 'Some messages could not be fetched.';
   draw();
 }
@@ -159,7 +158,6 @@ function startSearch(fromLink) {
   remember();
   const terms = [...q.replace(/[\u201c\u201d]/g, '"').replace(/\\/g, ' ').matchAll(/"([^"]+)"|[^\s"]+/g)].map(m => (m[1] ?? m[0]).trim()).filter(Boolean);
   found = { q, terms, spaces: [...picked], count: 0, next: '', day: '' };
-  view = 'pretty';
   $('out').scrollTop = 0;
   return searchMore();
 }
@@ -186,11 +184,11 @@ async function searchMore() {
   result.complete = all;
   result.spaces.forEach(s => { s.complete = all; });
   result.note = all ? undefined : 'Only the matches loaded so far are included.';
-  $('tools').hidden = !found.count;
+  $('download').hidden = !found.count;
   const n = found.count.toLocaleString();
   $('status').textContent = found.count ? `${n} match${found.count === 1 ? '' : 'es'}${all ? '' : ' so far'}, newest first. ${SKIPPED}`
     : failed ? 'The search did not finish.' : `No matches. ${SKIPPED}`;
-  drawView();
+  drawMore();
 }
 function addMatches(messages) {
   messages.forEach(learnFrom);
@@ -292,7 +290,6 @@ async function openLink() {
   const q = $('query').value.trim(), filter = $('textSearch').value.trim();
   if (!q && !problem && !missing && result && !result.search && fetched === scope()) { // only the filter changed
     setAddress(true);
-    view = 'pretty';
     return draw();
   }
   if (q && !problem) running = startSearch(true);
@@ -301,6 +298,7 @@ async function openLink() {
     const valid = begin('', true);
     $('query').value = typed;
     result = null;
+    $('download').hidden = true;
     if (problem) { $('errors').replaceChildren(); showError(problem); }
     $('status').textContent = problem || !valid ? 'This link could not be opened as it is. Adjust the choices above, then search.'
       : picked.size ? `Link opened. Choose Get messages to load ${picked.size === 1 ? 'the selected conversation' : `the ${picked.size} selected conversations`}${filter ? `, filtered by "${filter}"` : ''}.`
@@ -521,9 +519,8 @@ function showMore() {
 }
 function drawMore() {
   $('more').textContent = found ? 'Load more matches' : 'Show more';
-  $('more').hidden = view !== 'pretty' || !!controller || !(found ? found.next !== null : queue.length);
+  $('more').hidden = !!controller || !(found ? found.next !== null : queue.length);
 }
-const rawText = () => JSON.stringify(result, null, 2);
 function draw() {
   if (!result) return;
   const total = result.spaces.reduce((n, s) => n + s.messages.length, 0);
@@ -532,16 +529,6 @@ function draw() {
   $('status').textContent = `${q ? `${hits.toLocaleString()} of ` : ''}${total.toLocaleString()} message${total === 1 ? '' : 's'}${q ? ' match' : ''}.${result.note ? ' ' + result.note : ''}`;
   $('hits').textContent = !q ? '' : hits ? `${hits.toLocaleString()} of ${total.toLocaleString()} messages` : 'No matches';
   showMore();
-  drawView();
-}
-function drawView() {
-  const raw = view === 'raw';
-  $('vRaw').setAttribute('aria-pressed', raw); $('vPretty').setAttribute('aria-pressed', !raw);
-  $('raw').hidden = !raw; $('pretty').hidden = raw; drawMore();
-  if (raw) {
-    const t = rawText(), max = 300000;
-    $('raw').textContent = t.length > max ? t.slice(0, max) + '\n\n… Preview cut here. Copy and Download include everything.' : t;
-  }
 }
 
 /* ---------- wiring ---------- */
@@ -577,18 +564,10 @@ window.onhashchange = openLink;
 $('signIn').onclick = () => { if (location.hash) sessionStorage.setItem('link', location.hash); };
 $('threads').onchange = draw;
 let typing;
-$('textSearch').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { view = 'pretty'; $('out').scrollTop = 0; setAddress(true); draw(); }, 200); };
-$('vPretty').onclick = () => { view = 'pretty'; drawView(); };
-$('vRaw').onclick = () => { view = 'raw'; drawView(); };
-$('copy').onclick = async () => {
-  let ok = true;
-  try { await navigator.clipboard.writeText(rawText()); } catch { ok = false; }
-  $('copy').textContent = ok ? 'Copied' : 'Copy failed, use Download';
-  setTimeout(() => { $('copy').textContent = 'Copy raw JSON'; }, 2000);
-};
+$('textSearch').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { $('out').scrollTop = 0; setAddress(true); draw(); }, 200); };
 $('download').onclick = () => {
   const a = el('a');
-  a.href = URL.createObjectURL(new Blob([rawText()], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }));
   const one = result.search ? 'google-chat-search' : result.spaces.length === 1 ? result.spaces[0].displayName.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) : '';
   const last = new Date(new Date(result.toExclusive).getTime() - 1);
   a.download = `${one || 'google-chat'}_${localDate(new Date(result.from))}_to_${localDate(last)}.json`;
