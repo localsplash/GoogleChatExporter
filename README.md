@@ -83,8 +83,32 @@ not in a public issue.
   its words together. No permissions are needed beyond those the app already asks for.
 - Google's search leaves out conversations you muted, messages posted by apps, and people you
   blocked. To search those, use **Get messages**, then filter what was loaded.
+- **Copy link** copies a link to the selected conversations, dates and search. See [Links](#links).
 - Dates use your browser's time zone. The end date is included.
 - Attachments are listed by name. The files themselves are not downloaded.
+
+## Links
+
+A link holds the criteria after the `#`, so you can also write or edit one by hand:
+
+    https://chat.example.com/#q=budget&spaces=AAAA1234,BBBB5678&days=30
+
+| Part | What it sets |
+|---|---|
+| `q` | Words to search for. The search runs when the link opens |
+| `spaces` | Conversation IDs separated by commas, or `all` |
+| `days` | The last so many days, counted from the day the link is opened |
+| `from`, `to` | Fixed dates instead, such as `2026-01-31` |
+| `filter` | Text to filter by after **Get messages**, instead of `q` |
+| `deleted` | `1` to include deleted messages with **Get messages** |
+
+Changing the part after the `#` in an open page changes the search there. Whatever the link leaves
+out stays as it is, so `#q=invoice` searches the same conversations and dates for another word.
+**Get messages** never starts by itself, because it can load a lot.
+
+A link contains search words and conversation IDs, but no messages. Whoever opens it signs in and
+sees only what their own account can. The part after the `#` is not sent to the server, but it does
+stay in your browser's history.
 
 ## Tests
 

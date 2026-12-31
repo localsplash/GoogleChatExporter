@@ -10,6 +10,7 @@ const names = new Map(); // users/ID -> display name
 const picked = new Set();
 let me, spaces = [], result = null, controller = null, queue = [], view = 'pretty';
 let found = null; // the current search: { q, terms, spaces, count, next }
+let running = null, fetched = ''; // the latest search or fetch, and the scope last fetched
 
 const get = (path, params, signal) => request(path + (params ? '?' + new URLSearchParams(params) : ''), { signal });
 const post = (path, body, signal) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
@@ -71,7 +72,7 @@ const localDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2
 const midnight = (v, plus = 0) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d + plus); };
 
 // Clears the page and starts a new result, or explains what is wrong with the dates.
-function begin(search) {
+function begin(search, fromLink) {
   $('errors').replaceChildren();
   if (!$('from').value || !$('to').value) return showError('Choose both a start and an end date.');
   const from = midnight($('from').value), to = midnight($('to').value, 1);
@@ -80,6 +81,8 @@ function begin(search) {
   $('narrow').hidden = $('byThread').hidden = !!search;
   $('pretty').replaceChildren(); $('raw').textContent = '';
   queue = []; found = null;
+  $(search ? 'textSearch' : 'query').value = ''; // only one of the two applies to what is shown
+  if (!fromLink) setAddress();
   result = {
     exportedAt: new Date().toISOString(), account: me.email, search,
     from: from.toISOString(), toExclusive: to.toISOString(), complete: true, spaces: [],
@@ -106,6 +109,7 @@ function learnFrom(m) {
 
 async function fetchAll() {
   if (!begin()) return;
+  fetched = scope();
   const from = new Date(result.from);
   const signal = busy(true);
   let total = 0;
@@ -147,10 +151,10 @@ async function fetchAll() {
 
 /* ---------- searching (done by Google) ---------- */
 const SKIPPED = 'Google\'s search leaves out muted conversations, messages posted by apps and blocked people. To check those, select the conversation, choose Get messages, then filter.';
-function startSearch() {
+function startSearch(fromLink) {
   const q = $('query').value.trim();
   if (controller || !q) return;
-  if (!begin(q)) return;
+  if (!begin(q, fromLink)) return;
   const terms = [...q.replace(/[\u201c\u201d]/g, '"').replace(/\\/g, ' ').matchAll(/"([^"]+)"|[^\s"]+/g)].map(m => (m[1] ?? m[0]).trim()).filter(Boolean);
   found = { q, terms, spaces: [...picked], count: 0, next: '', day: '' };
   view = 'pretty';
@@ -200,6 +204,84 @@ function addMatches(messages) {
     n.querySelector('.when').before(el('span', 'when', `in ${entry.displayName}`));
     $('pretty').append(n);
   }
+}
+
+/* ---------- links ---------- */
+// A link keeps the criteria after the #, which browsers never send to the server:
+//   #q=budget&spaces=AAAA,BBBB&days=30
+// Anything a link leaves out stays as it is, so links made here always name everything that matters.
+const pack = pairs => pairs.map(([k, v]) => `${k}=${encodeURIComponent(v).replace(/%2C/g, ',').replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}`).join('&');
+const scopePairs = () => [
+  ['spaces', [...picked].map(n => n.replace('spaces/', '')).sort().join(',') || 'all'],
+  ...($('preset').value !== '' ? [['days', Number($('preset').value) + 1]] : [['from', $('from').value], ['to', $('to').value]]),
+];
+const deletedPair = () => ['deleted', $('deleted').checked ? 1 : 0];
+const scope = () => pack([...scopePairs(), deletedPair()]);
+function criteria() {
+  const q = $('query').value.trim(), filter = $('textSearch').value.trim();
+  if (q) return '#' + pack([['q', q], ...scopePairs()]);
+  return '#' + pack([filter ? ['filter', filter] : ['q', ''], ...scopePairs(), deletedPair()]);
+}
+// Keep the address in step with what is shown, so Back, reload and bookmarks work too.
+function setAddress(replace) {
+  const to = criteria();
+  if (to !== location.hash) history[replace || !location.hash ? 'replaceState' : 'pushState'](null, '', to);
+}
+
+let ready = false, opened = 0;
+async function openLink() {
+  if (!ready) return;
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (!['q', 'filter', 'spaces', 'days', 'from', 'to', 'deleted'].some(k => p.has(k))) return;
+  const turn = ++opened;
+  controller?.abort();
+  await running; // let the previous search finish stopping before changing anything
+  if (turn !== opened) return;
+
+  let missing = 0, problem = '';
+  if (p.has('spaces')) {
+    const wanted = p.get('spaces').split(',').map(x => x.trim().replace(/^spaces\//, '')).filter(x => x && x !== 'all');
+    const known = new Set(spaces.map(s => s.name));
+    picked.clear();
+    for (const id of new Set(wanted)) known.has(`spaces/${id}`) ? picked.add(`spaces/${id}`) : missing++;
+    // Searching with nothing selected means everywhere, which is not what this link asked for.
+    if (missing && !picked.size) problem = 'You don\'t have access to any of the conversations in this link.';
+    drawSpaces();
+  }
+  if (p.has('from') || p.has('to')) {
+    $('preset').value = '';
+    for (const k of ['from', 'to']) if (p.has(k)) $(k).value = p.get(k);
+  } else if (p.has('days')) {
+    const days = Number(p.get('days'));
+    if (Number.isInteger(days) && days > 0 && days <= 36500) setDays(days);
+    else problem ||= 'The number of days in this link is not valid.';
+  }
+  if (p.has('deleted')) $('deleted').checked = p.get('deleted') === '1';
+  if (p.has('filter')) $('textSearch').value = p.get('filter');
+  if (p.has('q') || p.has('filter')) $('query').value = (p.get('q') || '').slice(0, 300);
+  if (p.has('q') && !p.has('filter')) $('textSearch').value = '';
+  drawPicked();
+
+  const q = $('query').value.trim(), filter = $('textSearch').value.trim();
+  if (!q && !problem && !missing && result && !result.search && fetched === scope()) { // only the filter changed
+    setAddress(true);
+    view = 'pretty';
+    return draw();
+  }
+  if (q && !problem) running = startSearch(true);
+  else {
+    const typed = $('query').value;
+    const valid = begin('', true);
+    $('query').value = typed;
+    result = null;
+    if (problem) { $('errors').replaceChildren(); showError(problem); }
+    $('status').textContent = problem || !valid ? 'This link could not be opened as it is. Adjust the choices above, then search.'
+      : picked.size ? `Link opened. Choose Get messages to load ${picked.size === 1 ? 'the selected conversation' : `the ${picked.size} selected conversations`}${filter ? `, filtered by "${filter}"` : ''}.`
+        : 'Link opened. Search for words, or pick conversations and get every message.';
+  }
+  if (problem) return;
+  if (missing) showError(`${missing} conversation${missing === 1 ? '' : 's'} in this link ${missing === 1 ? 'is' : 'are'} not available to you, so ${missing === 1 ? 'it was' : 'they were'} left out.`);
+  else if ($('from').value && $('to').value) setAddress(true); // spell out what a partial link left unsaid
 }
 
 /* ---------- readable view ---------- */
@@ -353,20 +435,31 @@ function drawView() {
 $('spaceSearch').oninput = $('kind').onchange = drawSpaces;
 $('all').onclick = () => { shown().forEach(s => picked.add(s.name)); drawSpaces(); drawPicked(); };
 $('none').onclick = () => { picked.clear(); drawSpaces(); drawPicked(); };
-$('preset').onchange = e => {
-  if (e.target.value === '') return;
-  const now = new Date();
+$('preset').onchange = () => { if ($('preset').value !== '') setDays(Number($('preset').value) + 1); };
+function setDays(days) {
+  const value = String(days - 1), now = new Date();
+  if (![...$('preset').options].some(o => o.value === value)) $('preset').add(new Option(`Last ${days} days`, value));
+  $('preset').value = value;
   $('to').value = localDate(now);
-  $('from').value = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - e.target.value));
-};
+  $('from').value = localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)));
+}
 $('from').oninput = $('to').oninput = () => { $('preset').value = ''; };
-$('get').onclick = fetchAll;
+$('get').onclick = () => { running = fetchAll(); };
 $('stop').onclick = () => controller?.abort();
-$('more').onclick = () => (found ? searchMore() : showMore());
-$('find').onsubmit = e => { e.preventDefault(); startSearch(); };
+$('more').onclick = () => { if (found) running = searchMore(); else showMore(); };
+$('find').onsubmit = e => { e.preventDefault(); if (!controller) running = startSearch(); };
+$('copyLink').onclick = async () => {
+  let ok = true;
+  try { await navigator.clipboard.writeText(location.origin + '/' + criteria()); } catch { ok = false; setAddress(); }
+  $('copyLink').textContent = ok ? 'Link copied' : 'Copy it from the address bar';
+  setTimeout(() => { $('copyLink').textContent = 'Copy link'; }, 2000);
+};
+window.onhashchange = openLink;
+// Signing in leaves the page, so remember which link was being opened.
+$('signIn').onclick = () => { if (location.hash) sessionStorage.setItem('link', location.hash); };
 $('threads').onchange = draw;
 let typing;
-$('textSearch').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { view = 'pretty'; $('out').scrollTop = 0; draw(); }, 200); };
+$('textSearch').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { view = 'pretty'; $('out').scrollTop = 0; setAddress(true); draw(); }, 200); };
 $('vPretty').onclick = () => { view = 'pretty'; drawView(); };
 $('vRaw').onclick = () => { view = 'raw'; drawView(); };
 $('copy').onclick = async () => {
@@ -397,11 +490,16 @@ $('logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' 
     return;
   }
   $('app').hidden = false; $('logout').hidden = false; $('email').textContent = me.email || '';
-  $('preset').value = '29'; $('preset').onchange({ target: $('preset') });
+  const link = sessionStorage.getItem('link');
+  sessionStorage.removeItem('link');
+  if (link && !location.hash) history.replaceState(null, '', link);
+  setDays(30);
   $('spaces').textContent = 'Loading conversations…';
   try {
     spaces = (await get('/api/spaces')).spaces.sort((a, b) => (b.lastActiveTime || '').localeCompare(a.lastActiveTime || ''));
     drawSpaces();
     nameDirectMessages();
+    ready = true;
+    openLink();
   } catch (e) { $('spaces').textContent = ''; showError(`Could not load your conversations: ${e.message}`); }
 })();
