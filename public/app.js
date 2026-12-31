@@ -9,9 +9,12 @@ const TYPES = { SPACE: 'Space', GROUP_CHAT: 'Group chat', DIRECT_MESSAGE: 'Direc
 const names = new Map(); // users/ID -> display name
 const picked = new Set();
 let me, spaces = [], result = null, controller = null, queue = [], view = 'pretty';
+let found = null; // the current search: { q, terms, spaces, count, next }
 
-async function get(path, params, signal) {
-  const r = await fetch(path + (params ? '?' + new URLSearchParams(params) : ''), { signal });
+const get = (path, params, signal) => request(path + (params ? '?' + new URLSearchParams(params) : ''), { signal });
+const post = (path, body, signal) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+async function request(path, options) {
+  const r = await fetch(path, options);
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(body.error || `Request failed (${r.status})`), { status: r.status });
   return body;
@@ -40,6 +43,8 @@ function drawSpaces() {
 function drawPicked() {
   $('picked').textContent = picked.size ? `${picked.size} selected` : 'None selected';
   $('get').disabled = !picked.size || !!controller;
+  $('search').disabled = !!controller;
+  $('query').placeholder = picked.size ? `Search ${picked.size} selected conversation${picked.size === 1 ? '' : 's'}` : 'Search all conversations';
 }
 // Direct messages have no name of their own, so name them after the other people.
 async function nameDirectMessages() {
@@ -65,20 +70,44 @@ const learn = u => { if (u?.name && u.displayName) names.set(u.name, u.displayNa
 const localDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const midnight = (v, plus = 0) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d + plus); };
 
-async function fetchAll() {
+// Clears the page and starts a new result, or explains what is wrong with the dates.
+function begin(search) {
   $('errors').replaceChildren();
   if (!$('from').value || !$('to').value) return showError('Choose both a start and an end date.');
   const from = midnight($('from').value), to = midnight($('to').value, 1);
   if (from >= to) return showError('The start date is after the end date.');
-  controller = new AbortController();
-  const { signal } = controller;
-  $('stop').hidden = false; $('tools').hidden = true; $('more').hidden = true;
+  $('tools').hidden = true; $('more').hidden = true;
+  $('narrow').hidden = $('byThread').hidden = !!search;
   $('pretty').replaceChildren(); $('raw').textContent = '';
-  drawPicked();
+  queue = []; found = null;
   result = {
-    exportedAt: new Date().toISOString(), account: me.email,
+    exportedAt: new Date().toISOString(), account: me.email, search,
     from: from.toISOString(), toExclusive: to.toISOString(), complete: true, spaces: [],
   };
+  return true;
+}
+function busy(on) {
+  controller = on ? new AbortController() : null;
+  $('stop').hidden = !on;
+  drawPicked();
+  return controller?.signal;
+}
+function learnFrom(m) {
+  learn(m.sender);
+  for (const a of m.annotations || []) {
+    const u = a.userMention?.user;
+    learn(u);
+    if (u && !names.has(u.name) && a.length) {
+      const t = (m.text || '').substr(a.startIndex || 0, a.length);
+      if (t.startsWith('@')) names.set(u.name, t.slice(1));
+    }
+  }
+}
+
+async function fetchAll() {
+  if (!begin()) return;
+  const from = new Date(result.from);
+  const signal = busy(true);
   let total = 0;
   const chosen = spaces.filter(s => picked.has(s.name));
   for (const [i, s] of chosen.entries()) {
@@ -95,15 +124,7 @@ async function fetchAll() {
         const page = (r.messages || []).filter(m => new Date(m.createTime) >= from);
         for (const m of page) {
           entry.messages.push(m);
-          learn(m.sender);
-          for (const a of m.annotations || []) {
-            const u = a.userMention?.user;
-            learn(u);
-            if (u && !names.has(u.name) && a.length) {
-              const t = (m.text || '').substr(a.startIndex || 0, a.length);
-              if (t.startsWith('@')) names.set(u.name, t.slice(1));
-            }
-          }
+          learnFrom(m);
         }
         total += page.length;
         pageToken = r.nextPageToken;
@@ -118,11 +139,67 @@ async function fetchAll() {
     }
   }
   const stopped = signal.aborted;
-  controller = null;
-  $('stop').hidden = true; $('tools').hidden = false;
-  drawPicked();
+  busy(false);
+  $('tools').hidden = false;
   result.note = stopped ? 'Stopped before everything was fetched.' : result.complete ? undefined : 'Some messages could not be fetched.';
   draw();
+}
+
+/* ---------- searching (done by Google) ---------- */
+const SKIPPED = 'Google\'s search leaves out muted conversations, messages posted by apps and blocked people. To check those, select the conversation, choose Get messages, then filter.';
+function startSearch() {
+  const q = $('query').value.trim();
+  if (controller || !q) return;
+  if (!begin(q)) return;
+  const terms = [...q.replace(/[\u201c\u201d]/g, '"').replace(/\\/g, ' ').matchAll(/"([^"]+)"|[^\s"]+/g)].map(m => (m[1] ?? m[0]).trim()).filter(Boolean);
+  found = { q, terms, spaces: [...picked], count: 0, next: '', day: '' };
+  view = 'pretty';
+  $('out').scrollTop = 0;
+  return searchMore();
+}
+async function searchMore() {
+  const signal = busy(true), target = found.count + 25;
+  $('more').hidden = true;
+  $('status').textContent = 'Searching…';
+  let failed = false;
+  try {
+    // A page can hold few matches or none, so keep going until there is something worth showing.
+    do {
+      const r = await post('/api/search', {
+        text: found.q, from: result.from, to: result.toExclusive, spaces: found.spaces, pageToken: found.next,
+      }, signal);
+      found.next = r.nextPageToken || null;
+      addMatches(r.messages);
+    } while (found.next && found.count < target);
+  } catch (e) {
+    failed = true;
+    if (!signal.aborted) showError(`Search: ${e.message}`);
+  }
+  busy(false);
+  const all = found.next === null;
+  result.complete = all;
+  result.spaces.forEach(s => { s.complete = all; });
+  result.note = all ? undefined : 'Only the matches loaded so far are included.';
+  $('tools').hidden = !found.count;
+  const n = found.count.toLocaleString();
+  $('status').textContent = found.count ? `${n} match${found.count === 1 ? '' : 'es'}${all ? '' : ' so far'}, newest first. ${SKIPPED}`
+    : failed ? 'The search did not finish.' : `No matches. ${SKIPPED}`;
+  drawView();
+}
+function addMatches(messages) {
+  messages.forEach(learnFrom);
+  for (const m of messages) {
+    const name = m.name.split('/messages/')[0], s = spaces.find(x => x.name === name) || { name };
+    let entry = result.spaces.find(x => x.name === name);
+    if (!entry) result.spaces.push(entry = { name, displayName: label(s), spaceType: s.spaceType, complete: false, messages: [] });
+    entry.messages.push(m);
+    found.count++;
+    const day = dayOf(m.createTime);
+    if (day !== found.day) { found.day = day; $('pretty').append(el('h3', 'day', day)); }
+    const n = resultNode(m, false, day, found.terms);
+    n.querySelector('.when').before(el('span', 'when', `in ${entry.displayName}`));
+    $('pretty').append(n);
+  }
 }
 
 /* ---------- readable view ---------- */
@@ -190,11 +267,11 @@ function messageNode(m, reply, day) {
   return n;
 }
 // Mark every match, including ones that run across bold text or links.
-function highlight(root, q) {
+function highlight(root, terms) {
   const nodes = [], walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) nodes.push(walker.currentNode);
   const all = nodes.map(n => n.data).join('');
-  const hits = [...all.matchAll(new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'))]
+  const hits = [...all.matchAll(new RegExp(terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi'))]
     .map(m => [m.index, m.index + m[0].length]).reverse();
   let start = all.length;
   for (const n of nodes.reverse()) { // work backwards so earlier positions stay valid
@@ -210,9 +287,9 @@ function highlight(root, q) {
     }
   }
 }
-function resultNode(m, reply, day, q) {
+function resultNode(m, reply, day, terms) {
   const n = messageNode(m, reply, day);
-  if (q) n.querySelectorAll('.who, .text, .file').forEach(part => highlight(part, q));
+  if (terms) n.querySelectorAll('.who, .text, .file').forEach(part => highlight(part, terms));
   return n;
 }
 function buildQueue() {
@@ -238,14 +315,18 @@ function buildQueue() {
     for (const g of groups) {
       const d = dayOf(g[0].createTime);
       if (d !== day) { day = d; queue.push(() => el('h3', 'day', d)); }
-      g.forEach((m, i) => queue.push(() => resultNode(m, i > 0, d, q)));
+      g.forEach((m, i) => queue.push(() => resultNode(m, i > 0, d, q && [q])));
     }
   }
   return { hits, q };
 }
 function showMore() {
   $('pretty').append(...queue.splice(0, 400).map(f => f()));
-  $('more').hidden = !queue.length || view !== 'pretty';
+  drawMore();
+}
+function drawMore() {
+  $('more').textContent = found ? 'Load more matches' : 'Show more';
+  $('more').hidden = view !== 'pretty' || !!controller || !(found ? found.next !== null : queue.length);
 }
 const rawText = () => JSON.stringify(result, null, 2);
 function draw() {
@@ -261,7 +342,7 @@ function draw() {
 function drawView() {
   const raw = view === 'raw';
   $('vRaw').setAttribute('aria-pressed', raw); $('vPretty').setAttribute('aria-pressed', !raw);
-  $('raw').hidden = !raw; $('pretty').hidden = raw; $('more').hidden = raw || !queue.length;
+  $('raw').hidden = !raw; $('pretty').hidden = raw; drawMore();
   if (raw) {
     const t = rawText(), max = 300000;
     $('raw').textContent = t.length > max ? t.slice(0, max) + '\n\n… Preview cut here. Copy and Download include everything.' : t;
@@ -281,7 +362,8 @@ $('preset').onchange = e => {
 $('from').oninput = $('to').oninput = () => { $('preset').value = ''; };
 $('get').onclick = fetchAll;
 $('stop').onclick = () => controller?.abort();
-$('more').onclick = showMore;
+$('more').onclick = () => (found ? searchMore() : showMore());
+$('find').onsubmit = e => { e.preventDefault(); startSearch(); };
 $('threads').onchange = draw;
 let typing;
 $('textSearch').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { view = 'pretty'; $('out').scrollTop = 0; draw(); }, 200); };
@@ -296,7 +378,7 @@ $('copy').onclick = async () => {
 $('download').onclick = () => {
   const a = el('a');
   a.href = URL.createObjectURL(new Blob([rawText()], { type: 'application/json' }));
-  const one = result.spaces.length === 1 ? result.spaces[0].displayName.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) : '';
+  const one = result.search ? 'google-chat-search' : result.spaces.length === 1 ? result.spaces[0].displayName.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) : '';
   const last = new Date(new Date(result.toExclusive).getTime() - 1);
   a.download = `${one || 'google-chat'}_${localDate(new Date(result.from))}_to_${localDate(last)}.json`;
   a.click();
