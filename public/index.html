@@ -7,7 +7,12 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header><h1>Chat Export</h1><span id="email" class="dim"></span><button id="logout" hidden>Sign out</button></header>
+<header><h1>Chat Export</h1><span id="email" class="dim"></span>
+  <button id="download" class="link" title="Download these messages (JSON)" aria-label="Download these messages (JSON)" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M4 20h16"/></svg>
+  </button>
+  <button id="logout" hidden>Sign out</button>
+</header>
 <section id="start" hidden>
   <div id="startError" class="error" role="alert" hidden></div>
   <div id="needConfig" hidden>
@@ -57,13 +62,11 @@
         <input id="textSearch" type="search" placeholder="Filter the messages below" aria-label="Filter the messages below">
         <span id="hits" aria-hidden="true"></span>
       </label>
-      <button id="vPretty" aria-pressed="true">Readable</button><button id="vRaw" aria-pressed="false">Raw JSON</button>
       <label class="check" id="byThread"><input type="checkbox" id="threads" checked>Group by thread</label>
-      <button id="copy">Copy raw JSON</button><button id="download">Download JSON</button>
     </div>
     <div id="out"><div class="wrap">
       <div id="errors"></div><p id="status" class="dim" role="status">Search for words, or pick conversations and get every message. Both use the date range above.</p>
-      <div id="pretty"></div><button id="more" hidden>Show more</button><pre id="raw" hidden></pre>
+      <div id="pretty"></div><button id="more" hidden>Show more</button>
     </div></div>
   </main>
 </div>
