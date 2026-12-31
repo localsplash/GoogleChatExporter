@@ -110,6 +110,7 @@ function learnFrom(m) {
 async function fetchAll() {
   if (!begin()) return;
   fetched = scope();
+  remember();
   const from = new Date(result.from);
   const signal = busy(true);
   let total = 0;
@@ -155,6 +156,7 @@ function startSearch(fromLink) {
   const q = $('query').value.trim();
   if (controller || !q) return;
   if (!begin(q, fromLink)) return;
+  remember();
   const terms = [...q.replace(/[\u201c\u201d]/g, '"').replace(/\\/g, ' ').matchAll(/"([^"]+)"|[^\s"]+/g)].map(m => (m[1] ?? m[0]).trim()).filter(Boolean);
   found = { q, terms, spaces: [...picked], count: 0, next: '', day: '' };
   view = 'pretty';
@@ -228,16 +230,8 @@ function setAddress(replace) {
   if (to !== location.hash) history[replace || !location.hash ? 'replaceState' : 'pushState'](null, '', to);
 }
 
-let ready = false, opened = 0;
-async function openLink() {
-  if (!ready) return;
-  const p = new URLSearchParams(location.hash.slice(1));
-  if (!['q', 'filter', 'spaces', 'days', 'from', 'to', 'deleted'].some(k => p.has(k))) return;
-  const turn = ++opened;
-  controller?.abort();
-  await running; // let the previous search finish stopping before changing anything
-  if (turn !== opened) return;
-
+// Sets the conversations and dates that are named, and leaves the rest alone.
+function applyScope(p) {
   let missing = 0, problem = '';
   if (p.has('spaces')) {
     const wanted = p.get('spaces').split(',').map(x => x.trim().replace(/^spaces\//, '')).filter(x => x && x !== 'all');
@@ -257,6 +251,39 @@ async function openLink() {
     else problem ||= 'The number of days in this link is not valid.';
   }
   if (p.has('deleted')) $('deleted').checked = p.get('deleted') === '1';
+  return { missing, problem };
+}
+
+// The conversations and dates of the last search are the default next time, also for links that
+// don't name them. They stay in this browser, separately for each account, without the search words.
+let lost = ''; // set when every remembered conversation is gone, so that we don't search everywhere instead
+const defaultsKey = () => `defaults:${me.userId || me.email}`;
+function remember() {
+  lost = '';
+  try { localStorage.setItem(defaultsKey(), scope()); } catch { /* storage is off or full */ }
+}
+function recall() {
+  let saved = null;
+  try { saved = localStorage.getItem(defaultsKey()); } catch { /* storage is off */ }
+  if (saved && applyScope(new URLSearchParams(saved)).problem) {
+    lost = 'The conversations from your last search are no longer available. Choose others, then search.';
+    showError(lost);
+  }
+  drawPicked();
+}
+
+let ready = false, opened = 0;
+async function openLink() {
+  if (!ready) return;
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (!['q', 'filter', 'spaces', 'days', 'from', 'to', 'deleted'].some(k => p.has(k))) return;
+  const turn = ++opened;
+  controller?.abort();
+  await running; // let the previous search finish stopping before changing anything
+  if (turn !== opened) return;
+
+  let { missing, problem } = applyScope(p);
+  if (lost && !p.has('spaces')) problem ||= lost;
   if (p.has('filter')) $('textSearch').value = p.get('filter');
   if (p.has('q') || p.has('filter')) $('query').value = (p.get('q') || '').slice(0, 300);
   if (p.has('q') && !p.has('filter')) $('textSearch').value = '';
@@ -534,11 +561,16 @@ $('get').onclick = () => { running = fetchAll(); };
 $('stop').onclick = () => controller?.abort();
 $('more').onclick = () => { if (found) running = searchMore(); else showMore(); };
 $('find').onsubmit = e => { e.preventDefault(); if (!controller) running = startSearch(); };
+let copied;
 $('copyLink').onclick = async () => {
   let ok = true;
   try { await navigator.clipboard.writeText(location.origin + '/' + criteria()); } catch { ok = false; setAddress(); }
-  $('copyLink').textContent = ok ? 'Link copied' : 'Copy it from the address bar';
-  setTimeout(() => { $('copyLink').textContent = 'Copy link'; }, 2000);
+  if (!ok) return showError('The link could not be copied. It is now in the address bar, so you can copy it from there.');
+  const say = (done, text) => { $('copyLink').classList.toggle('done', done); $('copyLink').title = text; $('copyLink').setAttribute('aria-label', text); };
+  const text = 'Copy a link to this search';
+  say(true, 'Link copied');
+  clearTimeout(copied);
+  copied = setTimeout(() => say(false, text), 2000);
 };
 window.onhashchange = openLink;
 // Signing in leaves the page, so remember which link was being opened.
@@ -585,6 +617,7 @@ $('logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' 
     spaces = (await get('/api/spaces')).spaces.sort((a, b) => (b.lastActiveTime || '').localeCompare(a.lastActiveTime || ''));
     drawSpaces();
     nameDirectMessages();
+    recall();
     ready = true;
     openLink();
   } catch (e) { $('spaces').textContent = ''; showError(`Could not load your conversations: ${e.message}`); }
