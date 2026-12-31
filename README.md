@@ -83,6 +83,11 @@ not in a public issue.
   its words together. No permissions are needed beyond those the app already asks for.
 - Google's search leaves out conversations you muted, messages posted by apps, and people you
   blocked. To search those, use **Get messages**, then filter what was loaded.
+- **Show full thread** under a match loads just that thread, including messages outside your dates.
+  Copy and Download still hold only the matches.
+- **Open in Chat** next to a message opens it in Google Chat, in the Google account your browser uses
+  by default. Google's API has no link for a message, so the app builds one in the
+  format Chat's own links use. Google doesn't document that format, so it could change.
 - **Copy link** copies a link to the selected conversations, dates and search. See [Links](#links).
 - Dates use your browser's time zone. The end date is included.
 - Attachments are listed by name. The files themselves are not downloaded.
