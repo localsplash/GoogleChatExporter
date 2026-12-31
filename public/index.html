@@ -18,7 +18,7 @@
   <div id="needLogin" hidden>
     <h2>Read and export your Google Chat messages</h2>
     <p>Sign in with the account whose spaces you want to read. Access is read-only. Messages pass through this app to your browser and are never stored on the server.</p>
-    <p><a class="btn primary" href="/login">Sign in with Google</a></p>
+    <p><a class="btn primary" id="signIn" href="/login">Sign in with Google</a></p>
   </div>
 </section>
 <div id="app" hidden>
@@ -47,6 +47,7 @@
           <input id="query" type="search" maxlength="300" placeholder="Search all conversations" aria-label="Search Google Chat">
         </label>
         <button class="primary" id="search">Search</button>
+        <button type="button" id="copyLink" title="Copy a link to the selected conversations, dates and search">Copy link</button>
       </form>
     </div>
     <div class="bar" id="tools" hidden>
