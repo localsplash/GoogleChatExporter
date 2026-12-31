@@ -87,11 +87,12 @@ async function accessToken(s) {
   return s.access;
 }
 
-async function chat(s, resource, params) {
+async function chat(s, resource, params, body) {
   const url = `${CHAT_URL}/${resource}?${new URLSearchParams(params)}`;
   for (let attempt = 0; ; attempt++) {
     const r = await fetch(url, {
-      headers: { Authorization: `Bearer ${await accessToken(s)}` },
+      headers: { Authorization: `Bearer ${await accessToken(s)}`, ...(body && { 'Content-Type': 'application/json' }) },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(60000),
     });
     if (r.ok) return r.json();
@@ -99,8 +100,8 @@ async function chat(s, resource, params) {
       await sleep(1000 * 2 ** attempt + Math.random() * 500);
       continue;
     }
-    const body = await r.json().catch(() => ({}));
-    throw new HttpError(r.status, body.error?.message || `Google returned ${r.status}`);
+    const failure = await r.json().catch(() => ({}));
+    throw new HttpError(r.status, failure.error?.message || `Google returned ${r.status}`);
   }
 }
 
@@ -112,11 +113,11 @@ function domainAllowed(claims) {
 }
 
 /* ---------- API for the page ---------- */
-function spaceParam(q) {
-  const name = q.get('space') || '';
-  if (!/^spaces\/[\w-]+$/.test(name)) throw new HttpError(400, 'Invalid space');
+function spaceName(name) {
+  if (typeof name !== 'string' || !/^spaces\/[\w-]+$/.test(name)) throw new HttpError(400, 'Invalid space');
   return name;
 }
+const spaceParam = q => spaceName(q.get('space'));
 function timeParam(q, key) {
   const d = new Date(q.get(key) || '');
   if (isNaN(d)) throw new HttpError(400, `Invalid "${key}" date`);
@@ -150,6 +151,46 @@ const api = {
     return chat(s, `${spaceParam(q)}/messages`, params);
   },
 };
+
+const MAX_FILTER = 1000; // Google's limit
+// Google does the searching, so only matches reach the browser. Newest first.
+async function search(s, input) {
+  const q = new URLSearchParams({ from: input.from || '', to: input.to || '' });
+  const from = timeParam(q, 'from').toISOString(), to = timeParam(q, 'to').toISOString();
+  // Quote every word, so that nothing typed is read as filter syntax. "Quoted phrases" stay together.
+  const terms = [...String(input.text || '').replace(/[\u201c\u201d]/g, '"').replace(/\\/g, ' ').matchAll(/"([^"]+)"|[^\s"]+/g)]
+    .map(m => (m[1] ?? m[0]).trim()).filter(Boolean);
+  if (!terms.length) throw new HttpError(400, 'Type something to search for.');
+  if (!Array.isArray(input.spaces || [])) throw new HttpError(400, 'Invalid space');
+  const only = new Set((input.spaces || []).map(spaceName));
+
+  let filter = [...terms.map(t => `"${t}"`), `create_time >= "${from}"`, `create_time < "${to}"`].join(' AND ');
+  if (filter.length > MAX_FILTER) throw new HttpError(400, 'That search is too long. Use fewer words.');
+  // When the chosen conversations don't fit in the filter, search everywhere and drop the others below.
+  const within = only.size ? ` AND (${[...only].map(n => `space.name = "${n}"`).join(' OR ')})` : '';
+  if (filter.length + within.length <= MAX_FILTER) filter += within;
+
+  const r = await chat(s, 'spaces/-/messages:search', {}, {
+    filter, pageSize: 100, markupSyntax: 'MARKUP_SYNTAX_CHAT', ...(input.pageToken && { pageToken: String(input.pageToken) }),
+  });
+  const messages = (r.results || []).map(x => x.message).filter(m => m && (!only.size || only.has(m.name.split('/messages/')[0])));
+  return { messages, nextPageToken: r.nextPageToken };
+}
+
+async function readJson(req) {
+  let size = 0;
+  const parts = [];
+  for await (const part of req) {
+    size += part.length;
+    if (size > 500000) throw new HttpError(413, 'Request too large');
+    parts.push(part);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(parts));
+    if (body && typeof body === 'object') return body;
+  } catch { /* reported below */ }
+  throw new HttpError(400, 'Bad request');
+}
 
 /* ---------- web server ---------- */
 const page = (file, type) => ({ body: fs.readFileSync(path.join(__dirname, 'public', file)), type: `${type}; charset=utf-8` });
@@ -201,6 +242,12 @@ async function handle(req, res) {
     sessions.delete(sid);
     if (session) await revoke(session.refresh || session.access);
     return send(res, 204, '', { 'Set-Cookie': cookie(SID, '', 0) });
+  }
+  // POST, so that search words stay out of addresses and proxy logs.
+  if (req.method === 'POST' && p === '/api/search') {
+    if (req.headers.origin !== ORIGIN) return send(res, 403, 'Forbidden');
+    if (!session) return json(res, 401, { error: 'Please sign in.' });
+    return json(res, 200, await search(session, await readJson(req)));
   }
   if (req.method !== 'GET') return send(res, 405, 'Method not allowed');
 

@@ -65,7 +65,7 @@ With nginx, add this next to `proxy_pass`:
 ## Security and privacy
 
 - Access is read-only, and limited to conversations the signed-in person is in.
-- Messages pass through the server to the browser and are never stored or logged by the app.
+- Messages and searches pass through the server and are never stored or logged by the app.
 - Google tokens stay in the server's memory and are never sent to the browser. Sign-ins last 12 hours.
 - Signing out revokes the app's access to that Google account, including on other devices.
 - Whoever runs the server could technically reach the chats of people signed in to it. Host it
@@ -78,6 +78,11 @@ not in a public issue.
 
 ## Good to know
 
+- **Search** is done by Google, so only the matches are sent to your browser, 100 at a time. It covers
+  the conversations you select, or all of them if you select none. Put a phrase in quotes to keep
+  its words together. No permissions are needed beyond those the app already asks for.
+- Google's search leaves out conversations you muted, messages posted by apps, and people you
+  blocked. To search those, use **Get messages**, then filter what was loaded.
 - Dates use your browser's time zone. The end date is included.
 - Attachments are listed by name. The files themselves are not downloaded.
 

@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const SERVER = path.join(__dirname, '..', 'server.js');
 const SCOPES = ['spaces', 'messages', 'memberships'].map(s => `https://www.googleapis.com/auth/chat.${s}.readonly`).join(' ');
 const WORKER = { sub: '1', email: 'alex@example.com', email_verified: true, hd: 'example.com' };
-let google, googleUrl, claims, scope, revoked, lastToken, lastMessages;
+let google, googleUrl, claims, scope, revoked, lastToken, lastMessages, lastSearch;
 const running = [];
 
 before(async () => {
@@ -25,6 +25,12 @@ before(async () => {
       if (url.pathname === '/revoke') { revoked.push(new URLSearchParams(body).get('token')); return reply({}); }
       if (url.pathname === '/v1/spaces') return reply({ spaces: [{ name: 'spaces/A', displayName: 'Team' }] });
       if (url.pathname === '/v1/spaces/A/messages') { lastMessages = url.searchParams; return reply({ messages: [] }); }
+      if (url.pathname === '/v1/spaces/-/messages:search' && req.method === 'POST') {
+        lastSearch = JSON.parse(body);
+        return reply({
+          results: ['A', 'B'].map(s => ({ message: { name: `spaces/${s}/messages/1`, text: 'budget' } })), nextPageToken: 'next',
+        });
+      }
       res.writeHead(404); res.end('{}');
     });
   });
@@ -58,7 +64,7 @@ async function start(settings = {}) {
   });
   const base = settings.BASE_URL || `http://localhost:${port}`;
   const jar = {};
-  const call = (url, { method = 'GET', headers = {} } = {}) => new Promise((ok, bad) => {
+  const call = (url, { method = 'GET', headers = {}, body: sent } = {}) => new Promise((ok, bad) => {
     const cookie = Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ');
     http.request({ host: '127.0.0.1', port, path: url, method, headers: { Host: new URL(base).host, cookie, ...headers } }, res => {
       let body = '';
@@ -69,7 +75,7 @@ async function start(settings = {}) {
         }
         ok({ status: res.statusCode, headers: res.headers, body });
       });
-    }).on('error', bad).end();
+    }).on('error', bad).end(sent);
   });
   const signIn = async () => {
     const state = new URL((await call('/login')).headers.location).searchParams.get('state');
@@ -106,6 +112,36 @@ test('local: signs in, reads messages, signs out and revokes access', async () =
   assert.deepEqual(revoked, ['refresh']);
   Object.assign(app.jar, sid);
   assert.equal((await app.call('/api/spaces')).status, 401, 'an old cookie must not work after signing out');
+});
+
+test('search: Google filters, and only matches are returned', async () => {
+  const app = await start();
+  const search = (input, Origin = app.base) => app.call('/api/search', {
+    method: 'POST', headers: { Origin }, body: JSON.stringify({ from: '2026-01-01', to: '2026-01-02', ...input }),
+  });
+  assert.equal((await search({ text: 'budget' })).status, 401);
+  await app.signIn();
+  assert.equal((await search({ text: 'budget' }, 'https://evil.example')).status, 403);
+
+  const dates = 'create_time >= "2026-01-01T00:00:00.000Z" AND create_time < "2026-01-02T00:00:00.000Z"';
+  const r = JSON.parse((await search({ text: 'budget "next year" OR', pageToken: 'p' })).body);
+  assert.equal(lastSearch.filter, `"budget" AND "next year" AND "OR" AND ${dates}`);
+  assert.equal(lastSearch.pageToken, 'p');
+  assert.equal(r.messages.length, 2);
+  assert.equal(r.nextPageToken, 'next');
+
+  await search({ text: 'budget', spaces: ['spaces/A', 'spaces/B'] });
+  assert.equal(lastSearch.filter, `"budget" AND ${dates} AND (space.name = "spaces/A" OR space.name = "spaces/B")`);
+
+  // Too many conversations for one filter: the server drops the ones that were not chosen.
+  const many = ['spaces/A', ...Array.from({ length: 60 }, (_, i) => `spaces/other${i}`)];
+  const some = JSON.parse((await search({ text: 'budget', spaces: many })).body);
+  assert.equal(lastSearch.filter, `"budget" AND ${dates}`);
+  assert.deepEqual(some.messages.map(m => m.name), ['spaces/A/messages/1']);
+
+  for (const bad of [{ text: ' "" ' }, { text: 'x', spaces: ['spaces/A" OR'] }, { text: 'x', spaces: 'spaces/A' }, { text: 'x', from: 'no' }, { text: 'x'.repeat(1000) }]) {
+    assert.equal((await search(bad)).status, 400);
+  }
 });
 
 test('hosted: uses the domain for the redirect, and secure cookies and headers', async () => {
